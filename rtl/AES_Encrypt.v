@@ -76,8 +76,8 @@ endmodule
 // =============================================================================
 module addRoundKey (
     input  [127:0] data,
-    input  [127:0] key,
-    output [127:0] out
+    output [127:0] out,
+    input  [127:0] key
 );
     assign out = key ^ data;
 endmodule

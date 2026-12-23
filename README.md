@@ -1,6 +1,6 @@
 # AES-128 Encryption Core — Layered UVM Verification
 
-A complete UVM 1.2 verification environment for a combinational AES-128 encryption core, implementing the FIPS 197 standard. The testbench achieves **88.89% functional coverage** across 9 constrained-random test categories using a DPI-C golden reference model for scoreboard checking.
+A complete UVM 1.2 verification environment for a combinational AES-128 encryption core, implementing the FIPS 197 standard. The testbench achieves **88.89% functional coverage** in the run recorded below (109 of 109 tests passed), using a DPI-C golden reference model for scoreboard checking. Two directed tests and one corrected pattern have since been added to close the remaining gaps.
 
 ---
 
@@ -39,9 +39,9 @@ aes128-uvm/
 │   └── tb_aes128_uvm.sv     # UVM testbench (interface + package + top module)
 ├── sim/
 │   ├── run_sim.sh           # Xcelium simulation script
-│   └── aes_ref_model.c      # DPI-C golden reference model (stub — see note)
+│   └── aes_ref_model.c      # DPI-C golden reference model (self-contained C)
 └── docs/
-    └── EDAPlayground_output.png  # Screenshot of final coverage results
+    └── EDAPlayground_Output.png  # Screenshot of final coverage results
 ```
 
 ---
@@ -91,7 +91,7 @@ TLM connections:
 
 ### Test categories
 
-The sequence generates one instance of each of the 9 directed categories (in shuffled order), followed by 100 back-to-back fully random transactions:
+The sequence generates one instance of each of the 11 directed categories (in shuffled order), followed by 100 back-to-back fully random transactions:
 
 | Category | Message / Key pattern | Purpose |
 |---|---|---|
@@ -103,7 +103,9 @@ The sequence generates one instance of each of the 9 directed categories (in shu
 | `ALTERNATING_0x55` | `0x5555...` / `0x5555...` | Inverse checkerboard |
 | `LSB_ONES` | `0x...0FF` / `0x...0FF` | Boundary: only LSB byte active |
 | `MSB_ONES` | `0xFF0...0` / `0xFF0...0` | Boundary: only MSB byte active |
-| `BYTE7_ONES` | Byte 7 = `0xFF`, rest zero | Middle-byte isolation |
+| `BYTE7_ONES` | Byte 7 (bits [63:56]) = `0xFF`, rest zero | Middle-byte isolation |
+| `MSG_ZERO_KEY_LSB` | `128'h0` / `0x...0FF` | Cross bin: message LSB `00`, key LSB `FF` |
+| `MSG_LSB_KEY_ZERO` | `0x...0FF` / `128'h0` | Cross bin: message LSB `FF`, key LSB `00` |
 
 `post_randomize()` in the sequence item applies deterministic patterns for the non-random categories after the `rand` solver completes, ensuring the patterns are exact regardless of randomization order.
 
@@ -121,11 +123,11 @@ The covergroup is owned by the monitor and sampled on every valid transaction:
 | `key_msb_cp` | Key MSB byte: zero / ones / other |
 | `msg_allzero_cp` | All-zero plaintext |
 | `key_allzero_cp` | All-zero key |
-| `msg_key_lsb_cross` | Cross: all combinations of msg LSB × key LSB bins |
+| `msg_key_lsb_cross` | Cross: message LSB {`00`, `FF`} × key LSB {`00`, `FF`} (4 bins) |
 
 ### Scoreboard and DPI-C reference model
 
-On every transaction broadcast by the monitor, the scoreboard calls `c_ref_model_encrypt()` via DPI-C. This C function computes the expected AES-128 ciphertext independently of the RTL, using a known-good software implementation (OpenSSL or [tiny-AES-c](https://github.com/kokke/tiny-AES-c)).
+On every transaction broadcast by the monitor, the scoreboard calls `c_ref_model_encrypt()` via DPI-C. This C function computes the expected AES-128 ciphertext independently of the RTL, using a self-contained C implementation in `sim/aes_ref_model.c`. Its S-box is calculated from the FIPS 197 definition rather than copied from the RTL.
 
 The scoreboard performs a bit-exact `===` comparison between the expected and actual ciphertext, reporting pass/fail per transaction and a summary at end-of-simulation.
 
@@ -133,7 +135,7 @@ The scoreboard performs a bit-exact `===` comparison between the expected and ac
 
 ## Coverage results
 
-Simulation over 109 transactions (9 directed + 100 random):
+Recorded run, before the coverage fixes: 109 transactions (9 directed + 100 random).
 
 | Coverpoint | Coverage |
 |---|---|
@@ -148,13 +150,15 @@ Simulation over 109 transactions (9 directed + 100 random):
 | Msg-Key LSB Cross | **50.00%** |
 | **Overall** | **88.89%** |
 
-Two coverpoints fall short of 100%:
+Two coverpoints fell short of 100% in that run:
 
-`msg_byte7_cp` (Message Byte7, 50.00%): The `BYTE7_ONES` test case sets byte 7 of both Message and Key to `0xFF`, exercising the `ones` bin. However the `zeros` bin for Message byte 7 is never explicitly isolated — the all-zeros transaction sets every byte to zero simultaneously, which the monitor captures under `msg_allzero_cp` rather than as a dedicated byte-7 observation. Adding a directed test case with a non-zero Message where only byte 7 is `0x00` would close this bin.
+`msg_byte7_cp` (50.00%): the `BYTE7_ONES` pattern set bits [79:72], which is byte 9, so the `ones` bin at bits [63:56] was never hit by a directed test. The pattern now sets the correct byte.
 
-`msg_key_lsb_cross` (50.00%): The cross product between `msg_lsb_cp` and `key_lsb_cp` has 9 bins (3 × 3). The bins that require Message LSB and Key LSB to both be in the `zeros` state simultaneously are only exercised by the `ALL_ZEROS` transaction. Since the monitor uses change-detection with a 2 ns settling delay, and the DUT is purely combinational, the all-zero vector is sometimes missed at the sampling edge. This is a known monitor timing limitation — not a DUT functional issue. All 109 scoreboard comparisons passed with zero errors.
+`msg_key_lsb_cross` (50.00%): `default` bins are not crossed, so this cross has 4 bins. Every directed test used the same value for message and key, so only `00 × 00` and `FF × FF` were hit. `MSG_ZERO_KEY_LSB` and `MSG_LSB_KEY_ZERO` now cover the two mixed bins.
 
-![Simulation output](docs/simulation_output.png)
+The monitor also missed an all-zero transaction if it came first after reset. That is fixed too. With these changes the directed tests alone hit every bin. The run needs to be repeated in Xcelium to record the new figure.
+
+![Simulation output](docs/EDAPlayground_Output.png)
 
 ---
 
@@ -162,7 +166,7 @@ Two coverpoints fall short of 100%:
 
 **Option A — Local (Cadence Xcelium):**
 
-Prerequisites: Cadence Xcelium with UVM 1.2, and a real AES-128 C implementation in `sim/aes_ref_model.c` (see the stub file for instructions).
+Prerequisites: Cadence Xcelium with UVM 1.2. The script compiles the C reference model for you.
 
 ```bash
 cd sim/
@@ -199,4 +203,4 @@ cat sim.log | grep -E "PASS|FAIL|COV|SCB"
 | UVM | 1.2 |
 | GTKWave | 3.3.x |
 | C compiler | gcc 9+ |
-| Reference model | OpenSSL 1.1 / tiny-AES-c |
+| Reference model | Self-contained C (`sim/aes_ref_model.c`) |

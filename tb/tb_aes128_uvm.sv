@@ -15,7 +15,7 @@
 //                         └── Enc_ScoreBoard   [uvm_scoreboard]
 //
 //               Verification strategy:
-//                 - Constrained-random stimulus across 9 test categories
+//                 - Constrained-random stimulus across 11 test categories
 //                 - DPI-C golden reference model (C) used for expected values
 //                 - Functional coverage via covergroup in monitor
 //                 - Scoreboard compares DUT output against reference on every transaction
@@ -81,7 +81,9 @@ package Pack2;
             ALTERNATING_0x55,   // Inverse checkerboard: 01010101...
             LSB_ONES,           // Only the LSB byte is 0xFF
             MSB_ONES,           // Only the MSB byte is 0xFF
-            BYTE7_ONES          // Only byte 7 (middle) is 0xFF
+            BYTE7_ONES,         // Only byte 7 (bits [63:56]) is 0xFF
+            MSG_ZERO_KEY_LSB,   // Message all zero, key LSB byte 0xFF (cross bin)
+            MSG_LSB_KEY_ZERO    // Message LSB byte 0xFF, key all zero (cross bin)
         } test_type_e;
 
         rand bit [127:0] Message;
@@ -162,8 +164,18 @@ package Pack2;
                 end
                 BYTE7_ONES: begin
                     test_case_name = "Byte 7 Ones";
-                    Message = 128'h000000000000FF000000000000000000;
-                    Key     = 128'h000000000000FF000000000000000000;
+                    Message = 128'h0000000000000000FF00000000000000;
+                    Key     = 128'h0000000000000000FF00000000000000;
+                end
+                MSG_ZERO_KEY_LSB: begin
+                    test_case_name = "Message Zero, Key LSB Ones";
+                    Message = 128'h0;
+                    Key     = 128'h000000000000000000000000000000FF;
+                end
+                MSG_LSB_KEY_ZERO: begin
+                    test_case_name = "Message LSB Ones, Key Zero";
+                    Message = 128'h000000000000000000000000000000FF;
+                    Key     = 128'h0;
                 end
             endcase
         endfunction
@@ -173,7 +185,7 @@ package Pack2;
 
     // =========================================================================
     // Sequence: generates the full stimulus plan
-    //   Phase 1: one instance of each of the 9 test categories (shuffled order)
+    //   Phase 1: one instance of each of the 11 test categories (shuffled order)
     //   Phase 2: 100 back-to-back RANDOM_FULL transactions for stress coverage
     // =========================================================================
     class Enc_Test_Sequence extends uvm_sequence #(Enc_Sequence_Item);
@@ -196,7 +208,9 @@ package Pack2;
                 Enc_Sequence_Item::ALTERNATING_0x55,
                 Enc_Sequence_Item::LSB_ONES,
                 Enc_Sequence_Item::MSB_ONES,
-                Enc_Sequence_Item::BYTE7_ONES
+                Enc_Sequence_Item::BYTE7_ONES,
+                Enc_Sequence_Item::MSG_ZERO_KEY_LSB,
+                Enc_Sequence_Item::MSG_LSB_KEY_ZERO
             };
 
             starting_phase.raise_objection(this, "Running test cases");
@@ -299,10 +313,9 @@ package Pack2;
         // Targets: boundary bytes of Message/Key (LSB, Byte7, MSB) plus
         //          all-zero special case and an LSB cross product.
         //
-        // Coverage result: 88.89% -- the uncovered bin is msg_key_lsb_cross
-        // for the (zeros x zeros) combination, which only appears in the
-        // ALL_ZEROS test case. Since the DUT is combinational, the monitor
-        // sometimes misses the cycle when all-zero inputs are briefly held.
+        // "other = default" bins do not count towards coverage and are not
+        // crossed, so msg_key_lsb_cross has 4 bins: {00,FF} x {00,FF}.
+        // MSG_ZERO_KEY_LSB and MSG_LSB_KEY_ZERO hit the two mixed ones.
         // -----------------------------------------------------------------
         covergroup cg with function sample(bit [127:0] msg, bit [127:0] key);
             msg_lsb_cp:   coverpoint msg[7:0]      { bins zeros = {8'h00}; bins ones = {8'hFF}; bins other = default; }
@@ -313,7 +326,7 @@ package Pack2;
             key_msb_cp:   coverpoint key[127:120]  { bins zeros = {8'h00}; bins ones = {8'hFF}; bins other = default; }
             msg_allzero_cp: coverpoint msg         { bins all_zero = {128'h0}; }
             key_allzero_cp: coverpoint key         { bins all_zero = {128'h0}; }
-            // Cross coverage: exercises all combinations of LSB zero/ones/other
+            // Cross coverage: message LSB {00,FF} x key LSB {00,FF}
             msg_key_lsb_cross: cross msg_lsb_cp, key_lsb_cp;
         endgroup
 
@@ -331,6 +344,7 @@ package Pack2;
         task run_phase(uvm_phase phase);
             bit [127:0] prev_msg = '0;
             bit [127:0] prev_key = '0;
+            bit first = 1;   // so an all-zero first transaction is not missed
             Enc_Sequence_Item mon_item;
 
             forever begin
@@ -338,7 +352,7 @@ package Pack2;
                 #2ns; // Small settling delay to ensure DUT output is stable
 
                 // Detect a new valid transaction: signals changed AND not idle (all-ones)
-                if ((vif.Message != prev_msg || vif.Key != prev_key) &&
+                if ((first || vif.Message != prev_msg || vif.Key != prev_key) &&
                     (vif.Message != '1 && vif.Key != '1)) begin
 
                     mon_item            = Enc_Sequence_Item::type_id::create("mon_item");
@@ -351,6 +365,7 @@ package Pack2;
 
                     prev_msg = vif.Message;
                     prev_key = vif.Key;
+                    first    = 0;
                 end
             end
         endtask
